@@ -2,7 +2,7 @@
 // data.js - State Management & Core Helpers
 // ==========================================
 
-const APP_VERSION = '66 (Numbers)';
+const APP_VERSION = '67 (LongTerm)';
 
 // --- Defensive DOM Helpers ---
 const safeVal = (id) => { 

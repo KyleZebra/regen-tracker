@@ -1417,6 +1417,7 @@ function renderArchiv() {
 
     const todayStr = toIsoString(new Date());
     const isPast = d => toIsoString(d) < todayStr;
+    const longTermDays = new Map();
     
     let pastDaysTracked = 0; 
     let maxNirvana = 0;
@@ -1487,6 +1488,10 @@ function renderArchiv() {
                 // FIX V18.6: HEUTE ignorieren, solange kein Rückfall passiert ist!
                 // Ein cleander Tag gilt erst morgen als abgeschlossen und "getrackt".
                 if (dStr === todayStr && !isConsumption) return;
+
+                if (dStr < todayStr) {
+                    longTermDays.set(dStr, isConsumption || longTermDays.get(dStr) === true);
+                }
 
             if(isConsumption) {
                 archiveMonths[mKey].tDays++;
@@ -2267,9 +2272,126 @@ function renderArchiv() {
         </div>
     </details>`);
 
+    renderLongTermStats(longTermDays);
+
     // --- Erinnerungsecho im Archiv aktualisieren ---
     if (typeof renderMemoryEcho === 'function') renderMemoryEcho();
 }
+
+// --- Langzeitstatistiken ---
+
+function renderLongTermStats(days) {
+    const containerId = 'long-term-stats-container';
+    if (days.size === 0) {
+        safeText(containerId, 'Noch keine vergangenen Tage für die Langzeitstatistiken.');
+        return;
+    }
+
+    const months = [];
+    let month = null;
+    let previousDay = null;
+    let pauseStart = null;
+    let pauseLength = 0;
+    let previousLongPauseEnd = null;
+    let pauseCount = 0, pauseTotal = 0;
+    let gapCount = 0, gapTotal = 0;
+
+    for (const date of [...days.keys()].sort()) {
+        const day = parseLocal(date);
+        const key = date.slice(0, 7);
+        if (month?.key !== key) {
+            month = { key, clean: 0, smoked: 0 };
+            months.push(month);
+        }
+
+        // Eine Lücke trennt die beobachteten Serien und Abstände.
+        if (previousDay && diffDays(previousDay, day) !== 1) {
+            pauseLength = 0;
+            previousLongPauseEnd = null;
+        }
+
+        if (days.get(date)) {
+            month.smoked++;
+            if (pauseLength >= 16) {
+                pauseCount++;
+                pauseTotal += pauseLength;
+                if (previousLongPauseEnd) {
+                    gapCount++;
+                    gapTotal += diffDays(previousLongPauseEnd, pauseStart) - 1;
+                }
+                previousLongPauseEnd = previousDay;
+            }
+            pauseLength = 0;
+        } else {
+            month.clean++;
+            if (pauseLength === 0) pauseStart = day;
+            pauseLength++;
+        }
+
+        month.avgLength = pauseCount ? pauseTotal / pauseCount : null;
+        month.avgGap = gapCount ? gapTotal / gapCount : null;
+        previousDay = day;
+    }
+
+    const number = new Intl.NumberFormat('de-DE', { maximumFractionDigits: 1 });
+    const monthIndex = key => Number(key.slice(0, 4)) * 12 + Number(key.slice(5));
+    const firstMonth = monthIndex(months[0].key);
+    const span = monthIndex(months[months.length - 1].key) - firstMonth;
+    const width = Math.max(320, 92 + span * 64);
+    const x = key => span ? 56 + (monthIndex(key) - firstMonth) * (width - 92) / span : width / 2;
+    const monthLabels = months.map(({ key }) =>
+        `<text x="${x(key)}" y="144" text-anchor="middle" fill="#7f8c8d">${key.slice(5)}/${key.slice(2, 4)}</text>`
+    ).join('');
+
+    function chart(title, color, readValue, emptyText, ratioScale = false) {
+        const points = months.map(month => ({ month, value: readValue(month) })).filter(point => point.value !== null);
+        const heading = `<div class="archive-title" style="font-size:0.95rem;">${title}</div>`;
+        const card = `<div class="archive-card" style="background:white; border-left-color:${color};">${heading}`;
+        if (!points.length) return `${card}<p style="font-size:0.85rem; color:#7f8c8d;">${emptyText}</p></div>`;
+
+        const max = ratioScale ? 1 : Math.max(2, Math.ceil(Math.max(...points.map(point => point.value)) / 2) * 2);
+        const ticks = ratioScale ? [[0, '1 : 0'], [0.5, '1 : 1'], [0.75, '1 : 3'], [1, '0 : 1']]
+                                 : [[0, '0'], [max / 2, `${max / 2} T`], [max, `${max} T`]];
+        const y = value => 121 - value / max * 91;
+        const grid = ticks.map(([value, label]) => `
+            <line x1="48" x2="${width - 12}" y1="${y(value)}" y2="${y(value)}" stroke="#e9ecef" />
+            <text x="42" y="${y(value) + 4}" fill="#7f8c8d" text-anchor="end">${label}</text>
+        `).join('');
+
+        let previousMonth = null;
+        let path = '';
+        const dots = points.map(({ month, value }) => {
+            const index = monthIndex(month.key);
+            const px = x(month.key), py = y(value);
+            const label = ratioScale
+                ? (month.smoked ? `1 : ${number.format(month.clean / month.smoked)}` : `0 : ${month.clean}`)
+                : number.format(value);
+            path += `${previousMonth === index - 1 ? 'L' : 'M'} ${px} ${py} `;
+            previousMonth = index;
+            return `<circle cx="${px}" cy="${py}" r="3.5" fill="${color}" />
+                    <text x="${px}" y="${py - 9}" text-anchor="middle" fill="${color}" font-weight="700">${label}</text>`;
+        }).join('');
+
+        return `${card}
+            <div style="overflow-x:auto; margin-top:8px;">
+                <svg width="${width}" height="152" role="img" aria-label="${title}" style="display:block; font:11px sans-serif;">
+                    ${grid}
+                    <path d="${path}" fill="none" stroke="${color}" stroke-width="2" />
+                    ${dots}
+                    ${monthLabels}
+                </svg>
+            </div>
+        </div>`;
+    }
+
+    safeHTML(containerId, `
+        <p style="font-size:0.85rem; color:#7f8c8d;">Monatswerte bis gestern. Die Durchschnitte zählen abgeschlossene THC-Pausen ab 16 Tagen. Die Diagramme sind seitlich wischbar.</p>
+        ${chart('Clean Ratio je Monat', '#1e8449', m => m.clean / (m.clean + m.smoked), '', true)}
+        ${chart('Ø Dauer der Langpausen', '#167d6b', m => m.avgLength, 'Noch keine abgeschlossene Langpause.')}
+        ${chart('Ø Abstand zwischen Langpausen', '#8e44ad', m => m.avgGap, 'Noch kein vollständiger Abstand zwischen zwei Langpausen.')}
+    `);
+}
+
 // --- Gamification & Effekte ---
 function triggerBonusConfetti() {
     const todayStr = toIsoString(new Date());

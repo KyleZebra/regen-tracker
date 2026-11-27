@@ -730,33 +730,71 @@ function openDebtChart() {
 
     // Der Stichtag für "Heute" (oder gestern, falls noch nicht geloggt)
     let maxDateStr = isTodayLogged ? todayStr : toIsoString(addDays(new Date(), -1));
-    let allDatesStr = Object.keys(res.history.dailyDebt).sort();
-    
+    // Lokale Kopie: Zusätzliche Prognosetage verändern keine Engine-Daten.
+    const chartDebt = { ...res.history.dailyDebt };
+    let allDatesStr = Object.keys(chartDebt).sort();
+
     if (allDatesStr.length === 0) return customAlert("Noch keine Daten für diesen Zyklus vorhanden.");
+
+    // Nächste Langpause: 16 Tage nach dem letzten Konsumtag.
+    let longPauseDateStr = null;
+    if (showFuture) {
+        const smokeDates = globalSimResults.flatMap(r => [
+            ...(r.history?.t || []),
+            ...(r.history?.a || [])
+        ]).map(toIsoString);
+
+        // Offene Konsumphase: Ohne heutigen Pausenlog beginnt die Pause frühestens morgen.
+        if (res.isOpen && !isTodayLogged && activeCycle.base.start <= todayStr) {
+            smokeDates.push(todayStr);
+        }
+
+        smokeDates.sort();
+        const lastSmokeStr = smokeDates.filter(d => d <= todayStr).pop();
+
+        if (lastSmokeStr) {
+            const target = toIsoString(addDays(parseLocal(lastSmokeStr), 16));
+            if (target > maxDateStr) longPauseDateStr = target;
+        }
+
+        // Bereits simuliertes Rauchen kann die nächste Langpause verschieben.
+        for (const d of smokeDates) {
+            if (d <= todayStr) continue;
+            if (longPauseDateStr && d > longPauseDateStr) break;
+            longPauseDateStr = toIsoString(addDays(parseLocal(d), 16));
+        }
+
+        // Falls die Schuld vorher getilgt ist, die Zeitachse bis zur Langpause verlängern.
+        let lastDateStr = allDatesStr[allDatesStr.length - 1];
+        if (longPauseDateStr && chartDebt[lastDateStr] === 0) {
+            while (lastDateStr < longPauseDateStr) {
+                lastDateStr = toIsoString(addDays(parseLocal(lastDateStr), 1));
+                chartDebt[lastDateStr] = 0;
+                allDatesStr.push(lastDateStr);
+            }
+        }
+    }
 
     // Historie + Zukunftsplanning kombinieren
     let pastDates = allDatesStr.filter(d => d <= maxDateStr).slice(-daysToShow);
     let futureDates = showFuture ? allDatesStr.filter(d => d > maxDateStr) : [];
     let combinedDates = [...pastDates, ...futureDates];
 
-   combinedDates.forEach(dStr => {
+    combinedDates.forEach(dStr => {
         let dObj = parseLocal(dStr);
         let formattedDate = dObj ? dObj.toLocaleDateString('de-DE', {day: '2-digit', month: '2-digit'}) : dStr;
-        let weekdayStr = dObj ? dObj.toLocaleDateString('de-DE', {weekday: 'short'}) : ""; // NEU: Wochentag holen
-        
-        // NEU: Wir suchen die echten Schulden von Gestern aus der Datenbank, um den ersten Punkt richtig zu färben!
+        let weekdayStr = dObj ? dObj.toLocaleDateString('de-DE', {weekday: 'short'}) : "";
+
         let prevDateObj = new Date(dObj);
         prevDateObj.setDate(prevDateObj.getDate() - 1);
         let prevDateStr = toIsoString(prevDateObj);
-        
-        let prevDebt = res.history.dailyDebt[prevDateStr];
+
+        let prevDebt = chartDebt[prevDateStr];
         if (prevDebt === undefined) {
-            // Fallback: Wenn es der allererste Tag des Zyklus ist, vergleichen wir mit der Initalschuld
             prevDebt = res.initialDebtTotal + (res.manualSurcharge || 0);
         }
-        
-        // NEU: Wochentag mit ins Array speichern
-        chartData.push({ rawDate: dStr, date: formattedDate, weekday: weekdayStr, debt: res.history.dailyDebt[dStr], prevDebt: prevDebt });
+
+        chartData.push({ rawDate: dStr, date: formattedDate, weekday: weekdayStr, debt: chartDebt[dStr], prevDebt: prevDebt });
     });
 
     if (chartData.length === 0) return;
@@ -834,6 +872,15 @@ function openDebtChart() {
         let tx = getX(todayIdx);
         gridHtml += `<line x1="${tx}" y1="${padTop - 15}" x2="${tx}" y2="${svgH - padBot}" stroke="#3498db" stroke-width="2" stroke-dasharray="4,4" opacity="0.5" />`;
         gridHtml += `<text x="${tx}" y="${padTop - 20}" fill="#3498db" font-size="10" font-weight="900" text-anchor="middle">HEUTE</text>`;
+    }
+
+    // Vertikale Markierung für das Ende der nächsten Langpause
+    let longPauseIdx = chartData.findIndex(pt => pt.rawDate === longPauseDateStr);
+    if (longPauseIdx !== -1) {
+        let lx = getX(longPauseIdx);
+        let labelAnchor = lx > svgW - 70 ? 'end' : (lx < 70 ? 'start' : 'middle');
+        gridHtml += `<line x1="${lx}" y1="${padTop - 3}" x2="${lx}" y2="${svgH - padBot}" stroke="#16a085" stroke-width="2" stroke-dasharray="4,4" />`;
+        gridHtml += `<text x="${lx}" y="${padTop - 7}" fill="#16a085" font-size="10" font-weight="900" text-anchor="${labelAnchor}">LANGPAUSE</text>`;
     }
 
     let svgHtml = `

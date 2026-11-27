@@ -2,7 +2,7 @@
 // sw.js - Service Worker & Offline Cache
 // ==========================================
 
-const CACHE_NAME = 'retrack-cache-v66.2222';
+const CACHE_NAME = 'retrack-cache-v67';
 
 const urlsToCache = [
     './',
